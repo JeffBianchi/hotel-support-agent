@@ -8,6 +8,7 @@ from types import SimpleNamespace as NS
 
 from evals.behaviour import run
 from hotel.agent import MAX_STEPS, Agent
+from hotel.providers import ChatCompletions
 from hotel.tools import Hotel
 
 
@@ -90,6 +91,44 @@ class AgentTest(unittest.TestCase):
         client = FakeClient(calls("search_policies", question="dog"), says("One dog."))
         with redirect_stdout(StringIO()):
             self.assertEqual(run(client, [("Dog?", "search_policies", False)]), 1)
+
+
+class Message(NS):
+    def model_dump(self, exclude_none=True):
+        return {"role": "assistant", "content": self.content}
+
+
+def chat(content=None, tool=None, arguments="{}", finish="stop"):
+    calls = [NS(id="c1", function=NS(name=tool, arguments=arguments))] if tool else None
+    return NS(choices=[NS(finish_reason="tool_calls" if tool else finish,
+                          message=Message(content=content, tool_calls=calls))])
+
+
+class CompatibleProviderTest(unittest.TestCase):
+    """The same loop through an OpenAI-compatible endpoint (Gemini, OpenCode)."""
+
+    def agent(self, *replies, h=None):
+        client = FakeClient(*replies)
+        client.chat = NS(completions=NS(create=client.create))
+        return Agent(ChatCompletions(client, "some-model"), h or hotel()), client
+
+    def test_tool_result_goes_back(self):
+        agent, client = self.agent(chat(tool="search_policies", arguments='{"question": "dog"}'), chat("One dog."))
+        self.assertEqual(agent.reply("Dog?"), "One dog.")
+        sent = client.requests[1]["messages"][-1]
+        self.assertEqual((sent["role"], sent["tool_call_id"]), ("tool", "c1"))
+        self.assertIn("Pets", sent["content"])
+
+    def test_broken_arguments_are_reported_not_raised(self):
+        agent, client = self.agent(chat(tool="search_policies", arguments="{oops"), chat("Sorry."))
+        agent.reply("Dog?")
+        self.assertTrue(client.requests[1]["messages"][-1]["content"].startswith("ERROR"))
+
+    def test_cut_off_answer_goes_to_a_human(self):
+        h = hotel()
+        agent, _ = self.agent(chat("half an", finish="length"), h=h)
+        agent.reply("hello")
+        self.assertEqual(h.handoffs, ["model stopped with length"])
 
 
 if __name__ == "__main__":

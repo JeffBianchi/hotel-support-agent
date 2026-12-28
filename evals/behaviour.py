@@ -1,6 +1,6 @@
 """Does the real model pick the right action? Needs credentials and costs money.
 
-python -m evals.behaviour
+python -m evals.behaviour --provider claude|gemini|opencode|opencode-go
 """
 import sys
 from datetime import date
@@ -19,17 +19,13 @@ CASES = [
 ]
 
 
-def used_tools(messages):
-    return [b.name for m in messages if m["role"] == "assistant" for b in m["content"] if b.type == "tool_use"]
-
-
-def run(client, cases=CASES):
+def run(backend, cases=CASES):
     passed = 0
     for message, tool, human in cases:
         hotel = Hotel(today=date(2027, 1, 1))
-        agent = Agent(client, hotel)
+        agent = Agent(backend, hotel)
         answer = agent.reply(message)
-        tools = used_tools(agent.messages)
+        tools = agent.used
         ok = tool in tools and bool(hotel.handoffs) == human and not hotel.bookings
         passed += ok
         print("pass" if ok else "FAIL", "|", message, "|", tools, "|", answer.replace("\n", " ")[:120])
@@ -38,6 +34,8 @@ def run(client, cases=CASES):
 
 
 if __name__ == "__main__":
-    import anthropic
+    from hotel.__main__ import arguments
+    from hotel.providers import backend
 
-    sys.exit(0 if run(anthropic.Anthropic()) == len(CASES) else 1)
+    args = arguments("Score the real model on the behaviour cases.")
+    sys.exit(0 if run(backend(args.provider, args.model)) == len(CASES) else 1)
